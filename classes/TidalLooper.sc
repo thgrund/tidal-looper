@@ -256,9 +256,15 @@ TidalLooper {
 		})
 	}
 
-	gui {
+	gui { |padDefs|
 
 		var pianoKeyboadView = PianoKeyboard.new;
+
+		// optional override of the default pad grid (list of [name, CC] pairs);
+		// nil keeps the built-in PianoKeyboard defaults
+		if (padDefs.notNil, {
+			pianoKeyboadView.padDefs = padDefs;
+		});
 
 		pianoKeyboadView.createUI(dirt, this);
 	}

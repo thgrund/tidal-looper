@@ -89,6 +89,19 @@ IMAGE::LooperGUI.png::
 
 When the big button on the right with the text "Record" is active, then the pattern under "Looper Pattern" will be send as a control pattern with the name "loopPt". This can be then used in TidalCycles with i.e. 's (cP "loopPt")'. Is the button inactive, then the ui will always send a rest '~'.
 
+The pad grid above the piano keys defaults to pads "1".."8" (MIDI CC 60-67), arranged in four columns. To rebind the pad names, MIDI CC numbers or number of pads, optionally pass a list of [name, CC number] pairs to the gui method:
+
+code::
+(
+~looper.gui([
+	["Kick", 40], ["Snare", 41], ["Hat", 42], ["Clap", 43],
+	["A", 44], ["B", 45]
+]);
+)
+::
+
+Calling gui without arguments keeps the built-in pad definitions. The grid layout adapts to the number of pads (four columns, extra rows as needed). The keyboard strokes STRG::q:: .. STRG::i:: still trigger the pads in order; pads beyond the eighth are not reachable from the keyboard.
+
 METHOD:: channels
 
 Possible values are 1 (mono) and 2 (stereo).

@@ -1,4 +1,9 @@
 PianoKeyboard {
+	// Optional override for the pad grid definition (see createUI for the
+	// entry format ["/ctrl name", CC number]). nil = use the built-in defaults;
+	// set it before createUI, e.g. TidalLooper.gui(padDefList).
+	var <>padDefs;
+
 	// Add this to your existing adapted code
 	*new {
 		^super.newCopyArgs().init
@@ -23,7 +28,9 @@ PianoKeyboard {
 	  // One entry per pad: ["/ctrl name", CC number].
 	  // Edit this list (and padCols) to rebind pad names and MIDI CCs; the grid
 	  // gets one row per padCols pads.
-	  var padDefs = [
+	  // padDefs can be overridden by the caller (TidalLooper.gui); nil falls
+	  // back to the built-in MPK-mini style default list
+	  var padDefs = this.padDefs ?? [
 	  	["1", 60], ["2", 61], ["3", 62], ["4", 63],
 	  	["5", 64], ["6", 65], ["7", 66], ["8", 67]
 	  ];
@@ -573,7 +580,7 @@ PianoKeyboard {
 	  		});
 	  	});
 
-	    if (padIndex.notNil) {
+	    if (padIndex.notNil and: { padIndex < padDefs.size }) {
 	    	if (downPads[char].isNil) {
 	    		downPads[char] = padIndex;
 	    		{ pads[padIndex].states = [["", Color.white, padOnColor]]; }.defer;
