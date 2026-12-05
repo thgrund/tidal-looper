@@ -9,218 +9,678 @@ PianoKeyboard {
 
 	createUI {
 		| dirt, looper |
-		var window, whiteKeys, blackKeys;
-		var whiteKeyWidth = 40, whiteKeyHeight = 170;
-		var blackKeyWidth = 25, blackKeyHeight = 100;
-		var midiOut;
-		var numOctaves = 4;
-		var baseNote = -24; // C4
-		var keyStrokeOctave = 2;
+	  var window, whiteKeys, blackKeys, pads, padView, padCC;
+	  var padCCPrev = IdentityDictionary.new; // last CC value per pad CC number
+	  var knobView, knobs, knobCC;
+	  var whiteKeyWidth = 40, whiteKeyHeight = 170;
+	  var blackKeyWidth = 25, blackKeyHeight = 100;
+	  var midiOut;
+	  var numOctaves = 4;
+	  var baseNote = -24; // C4
+	  var keyStrokeOctave = 2;
 
-		var whiteNoteOrder = [0, 2, 4, 5, 7, 9, 11]; // notes in an octave for white keys
-		var blackOffsets = [1, 3, nil, 6, 8, 10, nil]; // nil = no black key after that white key
+	  // ---- Pad config (Akai MPK-mini style grid) ----
+	  // One entry per pad: ["/ctrl name", CC number].
+	  // Edit this list (and padCols) to rebind pad names and MIDI CCs; the grid
+	  // gets one row per padCols pads.
+	  var padDefs = [
+	  	["1", 60], ["2", 61], ["3", 62], ["4", 63],
+	  	["5", 64], ["6", 65], ["7", 66], ["8", 67]
+	  ];
+	  var padCols = 4;
+	  var padSize = 64; // square pads
+	  var padLabelHeight = 16; // pad name shown above the button
+	  var padGap = 4;
+	  var padRows = (padDefs.size / padCols).ceil;
+	  var padViewWidth = (padCols * padSize) + ((padCols - 1) * padGap);
+	  var padViewHeight = (padRows * (padSize + padLabelHeight)) + ((padRows - 1) * padGap);
 
-		var keyboardSound = "superpiano";
-		var n = "0";
-		var orbit = 0;
-		var keyMode = "note";
-		var looperPt = "rlooper";
+	  // ---- Knob config (Potis, shown as a block to the right of the pads) ----
+	  // One entry per knob: ["/ctrl name", CC number]. Knob position maps to a
+	  // value of 1-127, sent as /ctrl <name> <value> on drag and on incoming CC.
+	  var knobDefs = [
+	  	["K1", 108], ["K2", 109], ["K3", 110], ["K4", 111],
+	  	["K5", 112], ["K6", 113], ["K7", 114], ["K8", 115]
+	  ];
+	  var knobCols = 4;
+	  var knobSize = 64; // keep == padSize so both blocks align row-wise
+	  var knobLabelHeight = 16;
+	  var knobGap = 4;
+	  var knobRows = (knobDefs.size / knobCols).ceil;
+	  var knobViewWidth = (knobCols * knobSize) + ((knobCols - 1) * knobGap);
+	  var knobViewHeight = (knobRows * (knobSize + knobLabelHeight)) + ((knobRows - 1) * knobGap);
 
-		// Key Stroke Mapping
-		var keyToWhiteIndex = (
-			$a: 0, $s: 1, $d: 2, $f: 3, $g: 4, $h: 5, $j: 6
-		);
+	  // ---- Pad/knob appearance ----
+	  var padBlockBg = Color.gray(0.16); // dark block behind pads and knobs
+	  var padOffColor = Color.gray(0.32);
+	  var padOnColor = Color.new(0.95, 0.45, 0.1); // MPK-style orange
+	  var padLabelColor = Color.gray(0.75);
+	  var padLabelFont = Font("Helvetica", 9);
 
-		var keyToBlackIndex = (
-			$w: 0, $e: 1, $t: 3, $z: 4, $u: 5
-		);
-
-		// Colors
-		var whiteKeyPressedColor = Color.gray(0.8);
-		var blackKeyPressedColor = Color.gray(0.4);
-		var whiteKeyDefaultColor = Color.white;
-		var blackKeyDefaultColor = Color.black;
-
-		// Highlight key press
-		var highlightKey = { |button, isWhite|
-			button.states = [["", (isWhite.if(whiteKeyPressedColor, blackKeyPressedColor)), (isWhite.if(whiteKeyPressedColor, blackKeyPressedColor))]];
-		};
-
-		// Reset key appearance
-		var resetKey = { |button, isWhite|
-			button.states = [["", (isWhite.if(whiteKeyDefaultColor, blackKeyDefaultColor)), (isWhite.if(whiteKeyDefaultColor, blackKeyDefaultColor))]];
-		};
-
-		// We'll track pressed keys to simulate keyup later
-		var downKeys = IdentityDictionary.new;
-
-		var pianoView = CompositeView(window, Rect(0, 0, 200, whiteKeyHeight)).fixedWidth_(whiteKeyWidth * 7 * numOctaves).background_(Color.grey.alpha_(0.3));
-		var controlView = CompositeView(window, Rect(0, 0, 50, whiteKeyHeight)).fixedWidth_(200).background_(Color.grey.alpha_(0.8));
-		var recordButtonView = CompositeView(window, Rect(0, 0, 50, whiteKeyHeight)).fixedWidth_(170).background_(Color.grey.alpha_(0.8));
-		var recordButton = Button.new.states_([["Record", Color.black, Color.white],["Stop Recording", Color.black, Color.red]]).fixedHeight_(140).action_({
-			arg button;
-			var tidalOSC = NetAddr.new("127.0.0.1", 6010);
-
-			if (button.value == 0, {tidalOSC.sendMsg("/ctrl", "loopPt","~");});
-			if (button.value == 1, {tidalOSC.sendMsg("/ctrl", "loopPt", looperPt);});
-		});
-
-		var recordingStatus = StaticText.new.string_("Not recording");
-
-		var dirtEvent = { |note|
-			var ev = (type:\dirt, dirt: dirt, s: keyboardSound.asSymbol, orbit: orbit);
-
-			ev[keyMode.asSymbol] = note;
-
-			if (keyMode == "note", { ev[\n] = n});
-
-			ev.play;
-		};
-
-			controlView.layout_(
-				VLayout(
-					PopUpMenu.new.items_([ "Pitch (note)", "Sample bank (n)" ]).action_(
-						{
-							arg menu;
-							if (menu.value == 0, {keyMode = "note"});
-							if (menu.value == 1, {keyMode = "n"});
-					}),
-					HLayout(StaticText.new.string_("Sound").fixedWidth_(50), TextField.new.string_(keyboardSound).keyUpAction_({ arg val; keyboardSound = val.value;})),
-					HLayout(StaticText.new.string_("Bank (n)").fixedWidth_(50), TextField.new.string_(n).keyUpAction_({ arg val; n = val.value;})),
-					HLayout(StaticText.new.string_("Looper Pattern").fixedWidth_(50), TextField.new.string_(looperPt).keyUpAction_({ arg val; looperPt = val.value;})),
-					HLayout(StaticText.new.string_("Orbit").fixedWidth_(50), PopUpMenu.new.items_(Array.fill(dirt.orbits.size, { arg i; i });).action_({
-						arg menu;
-						orbit = menu.value;
-					}))
-				)
-			);
-
-			recordButtonView.layout_(
-				VLayout(recordButton, recordingStatus)
-			);
-
-			looper.looperStartEvent = {
-				arg value;
-				{
-					recordingStatus.string = "Recording (" ++ value.at(\s)++ ")";
-				}.defer;
-			};
-
-			looper.looperEndEvent = {
-				{
-					recordingStatus.string = "Not recording";
-				}.defer;
-			};
-
-//ListView
-//TextView
-
-//window = Window("Piano GUI", Rect(100, 100, whiteKeyWidth * 7 * numOctaves, whiteKeyHeight)).front;
-
-			window = Window("Piano GUI", Rect(100, 100, whiteKeyWidth * 7 * numOctaves, whiteKeyHeight+22)).front;
-
-			window.layout_(HLayout(pianoView, controlView, recordButtonView));
-
-// Key Strokes
-			window.view.keyDownAction = { |view, char, modifiers, unicode, keycode|
-				var whiteIndex = keyToWhiteIndex[char];
-				var blackIndex = keyToBlackIndex[char];
-				var octaveOffset = keyStrokeOctave;
-				var keystrokeBaseNote = baseNote + (octaveOffset * 12);
-
-				if (char == $l, {
-					recordButton.valueAction = (recordButton.value + 1) % 2;
-				});
-
-			if (whiteIndex.notNil) {
-				var i = whiteIndex;
-				var note = keystrokeBaseNote + whiteNoteOrder[i];
-				var guiIndex = (octaveOffset * 7) + i;
-				if (downKeys[char].isNil and: { guiIndex < whiteKeys.size }) {
-					whiteKeys[guiIndex].valueAction = 1;
-					dirtEvent.value(note);
-
-					highlightKey.value(whiteKeys[guiIndex], true);
-					downKeys[char] = note;
-				};
-			} {
-				if (blackIndex.notNil) {
-					var i = blackIndex;
-					var note = keystrokeBaseNote + blackOffsets[i];
-					var guiIndex = (octaveOffset * 7) + i;
-					if (downKeys[char].isNil and: { guiIndex < blackKeys.size and: blackKeys[guiIndex].notNil }) {
-						blackKeys[guiIndex].valueAction = 1;
-						dirtEvent.value(note);
-
-						highlightKey.value(blackKeys[guiIndex], false);
-						downKeys[char] = note;
-					};
-				};
-			};
-		};
-
-// Key Strokes
-		window.view.keyUpAction = { |view, char, modifiers, unicode, keycode|
-			var octaveOffset = keyStrokeOctave;
-			var note = downKeys[char];
-
-			if (note.notNil) {
-				if (keyToWhiteIndex[char].notNil) {
-					var i = keyToWhiteIndex[char];
-					var guiIndex = (octaveOffset * 7) + i;
-					if (guiIndex < whiteKeys.size) {
-						whiteKeys[guiIndex].valueAction = 0;
-						resetKey.value(whiteKeys[guiIndex], true);
-					};
-				} {
-					if (keyToBlackIndex[char].notNil) {
-						var i = keyToBlackIndex[char];
-						var guiIndex = (octaveOffset * 7) + i;
-						if (guiIndex < blackKeys.size and: blackKeys[guiIndex].notNil) {
-							blackKeys[guiIndex].valueAction = 0;
-							resetKey.value(blackKeys[guiIndex], false);
-						};
-					};
-				};
-				downKeys.removeAt(char);
-			};
-		};
+	  // OSC target for /ctrl messages (Tidal)
+	  var ctrlHost = "127.0.0.1";
+	  var ctrlPort = 6010;
+	  var ctrlOSC = NetAddr.new(ctrlHost, ctrlPort);
 
 
-		// Draw white keys
-		whiteKeys = Array.fill(numOctaves * 7, { |i|
-			var note = baseNote + ((i div: 7) * 12 + whiteNoteOrder[i % 7]);
-			Button(pianoView, Rect(i * whiteKeyWidth, 0, whiteKeyWidth - 1, whiteKeyHeight))
-			.states_([["", Color.black, Color.white]])
-			.mouseDownAction_({
-				highlightKey.value(whiteKeys[i], true);  // highlight
-				dirtEvent.value(note);
-			})
-			.mouseUpAction_({
-				resetKey.value(whiteKeys[i], true);  // reset
-			});
-		});
+    var pulsarOSC = NetAddr("127.0.0.1", 3334);
+    var neoVimOSC = NetAddr("127.0.0.1", 3335);
 
-// Draw black keys
-		blackKeys = Array.fill(numOctaves * 7, { |i|
-			var offset = blackOffsets[i % 7];
-			if (offset.notNil) {
-				var note = baseNote + ((i div: 7) * 12 + offset);
-				var x = (i * whiteKeyWidth) + (whiteKeyWidth * 0.75) + 9;
-				Button(pianoView, Rect(x - (blackKeyWidth / 2), 0, blackKeyWidth, blackKeyHeight))
-				.states_([["", Color.white, Color.black]])
-				.mouseDownAction_({
-					highlightKey.value(blackKeys[i], false);  // highlight
-					dirtEvent.value(note);
-				})
-				.mouseUpAction_({
-					resetKey.value(blackKeys[i], false);  // reset
-				})
-				.canFocus_(false) // don't steal focus from white keys
-			};
-		});
+	  // shared pad hit/release, used by mouse and MIDI so both paths send the
+	  // same messages: press resets the editors and tells Tidal which pad was
+	  // hit, release tells it the pad went up
+	  var padOn = { |name|
+	  	neoVimOSC.sendMsg("/neovim/reset");
+	  	pulsarOSC.sendMsg("/pulsar/reset");
+	  	ctrlOSC.sendMsg("/ctrl", "Pad", name);
+	  };
 
-		window.front;
+	  var whiteNoteOrder = [0, 2, 4, 5, 7, 9, 11]; // notes in an octave for white keys
+	  var blackOffsets = [1, 3, nil, 6, 8, 10, nil]; // nil = no black key after that white key
+
+	  var keyboardSound = "superpiano";
+	  var n = "0";
+	  var orbit = 0;
+	  var keyMode = "note";
+	  var looperPt = "rlooper";
+
+	  // MIDI In
+	  var midiDevices = Array.new;
+	  var midiPopUp, midiRefreshButton, midiConnectButton, midiStatus;
+	  var midiFuncs;
+
+	  // Key Stroke Mapping
+	  var keyToWhiteIndex = (
+	  	$y: 0, $x: 1, $c: 2, $v: 3, $b: 4, $n: 5, $m: 6
+	  );
+
+	  var keyToBlackIndex = (
+	  	$s: 0, $d: 1, $g: 3, $h: 4, $j: 5
+	  );
+
+	  // Pad triggers: letter row q..i -> P1..P8 (momentary, like the pads
+	  // themselves: hit on keyDown, release on keyUp)
+	  var keyToPadIndex = (
+	  	$q: 0, $w: 1, $e: 2, $r: 3, $t: 4, $z: 5, $u: 6, $i: 7
+	  );
+
+
+	  // var keyToWhiteIndex = (
+	  // 	$a: 0, $s: 1, $d: 2, $f: 3, $g: 4, $h: 5, $j: 6
+	  // );
+
+	  // var keyToBlackIndex = (
+	  // 	$w: 0, $e: 1, $t: 3, $z: 4, $u: 5
+	  // );
+
+	  // Colors
+	  var whiteKeyPressedColor = Color.gray(0.8);
+	  var blackKeyPressedColor = Color.gray(0.4);
+	  var whiteKeyDefaultColor = Color.white;
+	  var blackKeyDefaultColor = Color.black;
+
+	  // Highlight key press
+	  var highlightKey = { |button, isWhite|
+	  	button.states = [["", (isWhite.if(whiteKeyPressedColor, blackKeyPressedColor)), (isWhite.if(whiteKeyPressedColor, blackKeyPressedColor))]];
+	  };
+
+	  // Reset key appearance
+	  var resetKey = { |button, isWhite|
+	  	button.states = [["", (isWhite.if(whiteKeyDefaultColor, blackKeyDefaultColor)), (isWhite.if(whiteKeyDefaultColor, blackKeyDefaultColor))]];
+	  };
+
+	  // We'll track pressed keys to simulate keyup later
+	  var downKeys = IdentityDictionary.new;
+	  // pressed pad chars (q..i), separate from downKeys so the piano keyUp
+	  // logic (killHeldNote on a note) never sees pad entries
+	  var downPads = IdentityDictionary.new;
+
+	  var pianoView = CompositeView(window, Rect(0, 0, 200, whiteKeyHeight)).fixedWidth_(whiteKeyWidth * 7 * numOctaves).background_(Color.grey.alpha_(0.3));
+	  var controlView = CompositeView(window, Rect(0, 0, 50, padViewHeight)).fixedWidth_(200).fixedHeight_(padViewHeight).background_(Color.grey.alpha_(0.8));
+	  var midiView = CompositeView(window, Rect(0, 0, 50, padViewHeight)).fixedWidth_(260).fixedHeight_(padViewHeight).background_(Color.grey.alpha_(0.8));
+	  var recording = false; // toggled with the "l" key (replaces the removed Record button)
+
+	  // Held notes: dirt sounds get a unique sample id + per-note cut group so a
+	  // noteOff can release exactly that note's dirt_gate early (same mechanism as
+	  // Tidal's "cut"). VST instruments (TidalVST) are persistent synths driven by
+	  // MIDI notes, so held VST notes stay on until the release sends the noteOff.
+	  // ~tidalvst is read fresh on every note: re-evaluating startup.scd creates a
+	  // new TidalVST instance and frees the old synths, so a captured reference
+	  // would point at dead nodes.
+	  var heldNotes = IdentityDictionary.new;
+	  var holdCounter = 0;
+	  // dead-node recovery for persistent VST synths (Cmd-period / reboot frees
+	  // them; TidalVST never re-creates): per-name recovery guard and queued notes
+	  var vstRecovering = Set.new;
+	  var vstPendingNotes = IdentityDictionary.new;
+	  // plugin path per instrument, snapshotted on each successful note: the
+	  // controller clears its own info when the node dies, so it must be stored
+	  // ahead of time
+	  var vstPaths = IdentityDictionary.new;
+	  // Remote.scd auto-suspends persistent VST synths (a task runs them false
+	  // after each note's delta). Our held notes must re-arm that task like Tidal
+	  // does (receiveEvent) and keep it re-armed while held, or the synth gets
+	  // paused under us.
+	  var vstHeldCounts = IdentityDictionary.new;
+	  var vstHeartbeatActive = IdentityDictionary.new;
+	  // small cut values: large ones trigger latency warnings in cutAllCuts
+	  var noteCut = { |note| (note % 128) + 1 };
+
+	  var vstInstrument = {
+	  	if (~tidalvst.notNil, {
+	  		~tidalvst.instruments.at(keyboardSound.asSymbol)
+	  	}, {
+	  		nil
+	  	});
+	  };
+
+	  // recreate a dead persistent VST synth: reopen the plugin (path from the
+	  // registry, snapshotted while the node was alive), reload the last preset
+	  // that TidalVST knows about, swap into ~tidalvst so Tidal uses it too, run
+	  // it, then start queued held notes
+	  var vstRecover = { |name, outBus|
+	  	var path = vstPaths[name];
+	  	if (path.notNil, {
+	  		var preset = ~tidalvst !? { ~tidalvst.activePreset.at(name) };
+	  		var presetFile = preset !? { ~tidalvst.presetPath ++ "instruments/" ++ name ++ "/" ++ preset ++ ".vstpreset" };
+	  		var synth = Synth.newPaused("vst_instrument", [id: name, bypass: 0], 1);
+	  		var ctrl = VSTPluginController(synth);
+	  		synth.register;
+	  		ctrl.open(path, editor: false, action: { |c, ok|
+	  			vstRecovering.remove(name);
+	  			if (ok, {
+	  				~tidalvst.synths[name] = synth;
+	  				~tidalvst.instruments[name] = ctrl;
+	  				c.synth.set(\out, outBus);
+	  				c.synth.run(true);
+	  				if (presetFile.notNil, { c.readProgram(presetFile) });
+	  				"looperGui: recreated VST '%'".format(name).postln;
+	  				// small delay so the program load lands before the notes
+	  				SystemClock.sched(0.5, {
+	  					vstPendingNotes[name] !? { |notes|
+	  						notes.do { |n| c.midi.noteOn(0, n, 40) };
+	  					};
+	  					vstPendingNotes.removeAt(name);
+	  				});
+	  			}, {
+	  				"looperGui: reopening VST '%' failed".format(name).postln;
+	  			});
+	  		});
+	  		ctrl
+	  	}, {
+	  		vstRecovering.remove(name);
+	  		"looperGui: no stored plugin path for '%' (no GUI note since startup); re-evaluate startup.scd once to restore it".format(name).postln;
+	  		nil
+	  	})
+	  };
+
+	  // while notes are held on an instrument, re-arm the auto-suspend task every
+	  // second (it pauses the synth delta+0.1 s after the last trigger)
+	  var startHeartbeat = { |key|
+	  	if ((vstHeartbeatActive[key] ?? false).not, {
+	  		vstHeartbeatActive[key] = true;
+	  		{
+	  			while { (vstHeldCounts[key] ?? 0) > 0 } {
+	  				~tidalvst !? { |t| t.receiveEvent !? { |fn| fn.value(t, key, 100, (delta: 2, orbit: orbit)) } };
+	  				1.wait;
+	  			};
+	  			vstHeartbeatActive[key] = false;
+	  		}.fork(AppClock);
+	  	});
+	  };
+
+	  var dirtEvent = { |note, vel, hold|
+	  	var ev = (type:\dirt, dirt: dirt, s: keyboardSound.asSymbol, orbit: orbit);
+	  	var vst = if (hold == true) { vstInstrument.value } { nil };
+
+	  	if (vst.notNil, {
+	  		// route the persistent VST synth into this orbit and keep the MIDI
+	  		// note on until killHeldNote sends the noteOff (bypasses TidalVST's
+	  		// triggerFunc, which schedules a fixed-length noteOff)
+	  		var isEffect = ~tidalvst.enabledEffectSynths.includes(keyboardSound.asSymbol);
+	  		var midiNote = note.asInteger;
+	  		if (midiNote < -60 or: { midiNote > 67 }, {
+	  			"looperGui: note % out of range for VST '%', skipped".format(midiNote, keyboardSound).postln;
+	  		}, {
+	  			var key = keyboardSound.asSymbol;
+	  			var outBus = if (isEffect, { dirt.orbits[orbit].synthBus }, { dirt.orbits[orbit].dryBus });
+	  			// VST audio goes to the orbit's dryBus, which only dirt_monitor
+	  			// passes to the output; the global-effect chain is created paused
+	  			// and only dirt events resume it (e.g. after Cmd-period), so
+	  			// resume it here too or VST notes stay silent
+	  			dirt.orbits[orbit].globalEffects.do { |x| x.set(()) };
+	  			vst.synth.set(\out, outBus);
+	  			vst.synth.run(true); // TidalVST creates these synths newPaused and never resumes them
+	  			// a dead node frees the controller, which clears its own info
+	  			// (VSTPluginController.prFree); isRunning is read asynchronously
+	  			// and cannot be used here
+	  			if (vstPaths[key].notNil and: { vst.info.isNil }, {
+	  				// dead node (Cmd-period / reboot): recreate the persistent synth
+	  				// once, reopen the plugin, reload the preset and swap into
+	  				// ~tidalvst so Tidal uses it too; queue the note until loaded
+	  				"looperGui: VST '%' node dead (info cleared), recovering".format(keyboardSound).postln;
+	  				if (vstRecovering.includes(key).not, {
+	  					vstRecovering.add(key);
+	  					vstRecover.value(key, outBus);
+	  				});
+	  				vstPendingNotes[key] = (vstPendingNotes[key] ?? IdentitySet.new).add((midiNote + 60).asInteger);
+	  				heldNotes[note] = [\vst, key, (midiNote + 60).asInteger];
+	  				vstHeldCounts[key] = (vstHeldCounts[key] ?? 0) + 1;
+	  				startHeartbeat.value(key);
+	  			}, {
+	  				var callReceiveEvent = {
+	  					~tidalvst !? { |t| t.receiveEvent !? { |fn| fn.value(t, key, (vel ?? 100).asInteger, (delta: 2, orbit: orbit)) } };
+	  				};
+	  				var pluginNote = (midiNote + 60).asInteger; // user offset: controller note = plugin note - 60
+	  				if (vst.info.notNil, { vstPaths[key] = vst.info.key });
+	  				callReceiveEvent.value; // Remote.scd: run(true) + re-arms the auto-suspend task, same as Tidal
+	  				vst.midi.noteOn(0, pluginNote, ((vel ?? 100) * 0.4).asInteger); // 0.4 ~ Tidal's default amp -> same loudness
+	  				"looperGui: vst '%' note % -> node %".format(keyboardSound, pluginNote, vst.synth.nodeID).postln;
+	  				heldNotes[note] = [\vst, key, pluginNote];
+	  				vstHeldCounts[key] = (vstHeldCounts[key] ?? 0) + 1;
+	  				startHeartbeat.value(key);
+	  			});
+	  		});
+	  	}, {
+	  		ev[keyMode.asSymbol] = note;
+
+	  		if (keyMode == "note", { ev[\n] = n});
+	  		if (vel.notNil, { ev[\gain] = (vel / 127).sqrt }); // amp ~ (vel/127)^2, keeps soft notes audible
+	  		if (hold == true, {
+	  			var hash = holdCounter = holdCounter + 1;
+	  			heldNotes[note] = [\dirt, hash]; // array, not event: ev.hash would call Object:hash, not our key
+	  			ev[\hash] = hash;
+	  			ev[\cut] = noteCut.value(note);
+	  			ev[\sustain] = 10; // outlasts any held key; noteOff releases early (keeps attack fast)
+	  			ev[\fadeTime] = 0.15; // smooth release when the note is cut at noteOff
+	  		});
+
+	  		ev.play;
+	  	});
+	  };
+
+	  // MIDI note -> piano key ([guiIndex, isWhite]), nil when out of range
+	  var noteToKey = { |note|
+	  	var rel = note - baseNote;
+	  	var oct = (rel div: 12);
+	  	var pc = rel % 12;
+	  	var wIdx = whiteNoteOrder.indexOf(pc);
+	  	var bIdx = blackOffsets.indexOf(pc);
+	  	if (wIdx.notNil, {
+	  		[(oct * 7) + wIdx, true]
+	  	}, {
+	  		if (bIdx.notNil, { [(oct * 7) + bIdx, false] }, { nil })
+	  	});
+	  };
+
+	  // release the held instance of a note:
+	  // - dirt sounds: find the flotsam entry registered for its hash (cut != 0)
+	  //   and release its dirt_gate over the gate's fadeTime
+	  // - VST instruments: send the MIDI noteOff directly
+	  var killHeldNote = { |note|
+	  	var held = heldNotes[note]; // [kind, payload]
+	  	if (held.notNil, {
+	  		if (held[0] == \vst, {
+	  			var name = held[1];
+	  			var pluginNote = held[2];
+	  			var pending = vstPendingNotes[name];
+	  			if (pending.notNil and: { pending.includes(pluginNote) }, {
+	  				pending.remove(pluginNote); // note never started, will be skipped
+	  			}, {
+	  				var ctrl = ~tidalvst !? { ~tidalvst.instruments.at(name) };
+	  				if (ctrl.notNil and: { pluginNote >= 0 and: { pluginNote <= 127 } }, {
+	  					ctrl.midi.noteOff(0, pluginNote, 0);
+	  				});
+	  			});
+	  			vstHeldCounts[name] = ((vstHeldCounts[name] ?? 1) - 1).max(0);
+	  		}, {
+	  			var hash = held[1];
+	  			var doomed = List.new;
+	  			dirt.flotsam.keysValuesDo { |key, f|
+	  				if (f.hash == hash, { doomed.add(key) });
+	  			};
+	  			doomed.do { |key|
+	  				var f = dirt.flotsam[key];
+	  				f.orbit.server.sendMsg("/n_set", f.nodeID, "cut_gate", 0);
+	  			};
+	  		});
+	  		heldNotes.removeAt(note);
+	  	});
+	  };
+
+	  var midiNoteOn = { |note, vel|
+	  	var key = noteToKey.value(note);
+	  	dirtEvent.value(note, vel, true);
+	  	if (key.notNil, {
+	  		var idx = key[0];
+	  		{
+	  			if (key[1], {
+	  				if (idx < whiteKeys.size, {
+	  					whiteKeys[idx].valueAction = 1;
+	  					highlightKey.value(whiteKeys[idx], true);
+	  				});
+	  			}, {
+	  				if (idx < blackKeys.size and: { blackKeys[idx].notNil }, {
+	  					blackKeys[idx].valueAction = 1;
+	  					highlightKey.value(blackKeys[idx], false);
+	  				});
+	  			});
+	  		}.defer;
+	  	});
+	  };
+
+	  var midiNoteOff = { |note|
+	  	var key = noteToKey.value(note);
+	  	killHeldNote.value(note);
+	  	if (key.notNil, {
+	  		var idx = key[0];
+	  		{
+	  			if (key[1], {
+	  				if (idx < whiteKeys.size, {
+	  					whiteKeys[idx].valueAction = 0;
+	  					resetKey.value(whiteKeys[idx], true);
+	  				});
+	  			}, {
+	  				if (idx < blackKeys.size and: { blackKeys[idx].notNil }, {
+	  					blackKeys[idx].valueAction = 0;
+	  					resetKey.value(blackKeys[idx], false);
+	  				});
+	  			});
+	  		}.defer;
+	  	});
+	  };
+
+	  var disconnectMidi = {
+	  	midiFuncs.do { |f| f.free };
+	  	midiFuncs = List.new;
+	  };
+
+	  var connectMidi = {
+	  	var sel = midiPopUp.value - 1; // 0 = "-"
+
+	  	disconnectMidi.value;
+
+	  	if (sel >= 0 and: { sel < midiDevices.size }, {
+	  		var src = midiDevices[sel];
+	  		midiFuncs = List[
+	  			MIDIFunc.noteOn({ |val, num, chan, uid| midiNoteOn.value(num - 60, 120) }, nil, nil, src.uid),
+	  			MIDIFunc.noteOff({ |val, num, chan, uid| midiNoteOff.value(num - 60) }, nil, nil, src.uid),
+	  			// pads & knobs: CC number -> pad toggle / knob value (see padDefs/knobDefs)
+	  			MIDIFunc.cc({ |val, num, chan, uid| padCC.value(num, val); knobCC.value(num, val) }, nil, nil, src.uid)
+	  		];
+	  		{ midiStatus.string = "MIDI: " ++ src.device; }.defer;
+	  	}, {
+	  		{ midiStatus.string = "MIDI: not connected"; }.defer;
+	  	});
+	  };
+
+	  var refreshMidiDevices = {
+	  	var oldSel = midiPopUp.value ? 0;
+	  	if (MIDIClient.initialized.not, { MIDIClient.init; MIDIIn.connectAll; });
+	  	midiDevices = MIDIClient.sources;
+	  	midiPopUp.items = ["-"] ++ midiDevices.collect { |src| src.device ++ " (" ++ src.name ++ ")" };
+	  	midiPopUp.value = if (oldSel < midiPopUp.items.size, { oldSel }, { 0 });
+	  };
+
+	  midiPopUp = PopUpMenu.new;
+	  midiRefreshButton = Button.new.states_([["Refresh"]]).fixedWidth_(60).action_({ refreshMidiDevices.value; });
+	  midiConnectButton = Button.new.states_([["Connect"]]).action_({ connectMidi.value; });
+	  midiStatus = StaticText.new.string_("MIDI: not connected");
+
+	  // MIDI section: popup + Refresh/Connect, separated from the sound controls
+	  midiView.layout_(
+	  	VLayout(
+	  		HLayout(StaticText.new.string_("MIDI In").fixedWidth_(50), midiPopUp, midiRefreshButton),
+	  		midiConnectButton,
+	  		midiStatus
+	  	)
+	  );
+
+	  controlView.layout_(
+	  	VLayout(
+	  		PopUpMenu.new.items_([ "Pitch (note)", "Sample bank (n)" ]).action_(
+	  			{
+	  				arg menu;
+	  				if (menu.value == 0, {keyMode = "note"});
+	  				if (menu.value == 1, {keyMode = "n"});
+	  		}),
+	  		HLayout(StaticText.new.string_("Sound").fixedWidth_(50), TextField.new.string_(keyboardSound).keyUpAction_({ arg val; keyboardSound = val.value;})),
+	  		HLayout(StaticText.new.string_("Bank (n)").fixedWidth_(50), TextField.new.string_(n).keyUpAction_({ arg val; n = val.value;})),
+	  		HLayout(StaticText.new.string_("Looper Pattern").fixedWidth_(50), TextField.new.string_(looperPt).keyUpAction_({ arg val; looperPt = val.value;})),
+	  		HLayout(StaticText.new.string_("Orbit").fixedWidth_(50), PopUpMenu.new.items_(Array.fill(dirt.orbits.size, { arg i; i });).action_({
+	  			arg menu;
+	  			orbit = menu.value;
+	  		}))
+	  	)
+	  );
+
+	  refreshMidiDevices.value;
+
+	  // Pad grid above the piano keys (MPK-mini style); pad names sit above the
+	  // buttons and rows are flipped so the first displayed row starts with the
+	  // higher-numbered pads
+	  padView = CompositeView(window, Rect(0, 0, 200, padViewHeight))
+	  	.fixedWidth_(padViewWidth)
+	  	.fixedHeight_(padViewHeight)
+	  	.background_(padBlockBg);
+
+	  pads = Array.fill(padDefs.size, { |i|
+	  	var def = padDefs[i];
+	  	var col = i % padCols;
+	  	var row = ((padRows - 1) - (i div: padCols)); // row-wise flip: top row = pad5..
+	  	var x = col * (padSize + padGap);
+	  	var y = row * (padSize + padLabelHeight + padGap);
+	  	StaticText(padView, Rect(x, y, padSize, padLabelHeight))
+	  		.string_(def[0])
+	  		.font_(padLabelFont)
+	  		.stringColor_(padLabelColor)
+	  		.align_(\center);
+	  	// momentary pad: "Pad" hit on press, 0 on release (mouse and MIDI).
+	  	// Single state + color swap (same pattern as the piano keys) so
+	  	// down/up drives the visual without toggle semantics
+	  	Button(padView, Rect(x, y + padLabelHeight, padSize, padSize))
+	  		.states_([["", Color.white, padOffColor]])
+	  		.mouseDownAction_({ |btn|
+	  			btn.states = [["", Color.white, padOnColor]];
+	  			padOn.value(def[0]);
+	  		})
+	  		.mouseUpAction_({ |btn|
+	  			btn.states = [["", Color.white, padOffColor]];
+	  		});
+	  });
+
+	  // MIDI CC -> pad: momentary like a mouse press. CC >= 64 counts as
+	  // pressed (a real pad sends 127 on press, 0 on release); send the same
+	  // "Pad" hit/release messages as the mouse and mirror the visual state.
+	  // Acts only on an edge change so repeated values don't resend.
+	  padCC = { |ccNum, ccVal|
+	  	var idx = padDefs.detectIndex({ |def| def[1] == ccNum });
+	  	var prev = padCCPrev[ccNum] ?? 0;
+	  	padCCPrev[ccNum] = ccVal;
+	  	if (idx.notNil and: { (prev < 64) != (ccVal < 64) }, {
+	  		var on = ccVal >= 64;
+	  		{
+	  			pads[idx].states = [["", Color.white, on.if(padOnColor, padOffColor)]];
+	  			if (on, { padOn.value(padDefs[idx][0]) });
+	  		}.defer;
+	  	});
+	  };
+
+	  // Knob block right of the pads: same mechanism as the pads, but the knob
+	  // position (0-1) is sent directly as a float, so /ctrl values run 0..1
+	  knobView = CompositeView(window, Rect(0, 0, 100, knobViewHeight))
+	  	.fixedWidth_(knobViewWidth)
+	  	.fixedHeight_(knobViewHeight)
+	  	.background_(padBlockBg);
+
+	  knobs = Array.fill(knobDefs.size, { |i|
+	  	var def = knobDefs[i];
+	  	var col = i % knobCols;
+	  	var row = (i div: knobCols);
+	  	var x = col * (knobSize + knobGap);
+	  	var y = row * (knobSize + knobLabelHeight + knobGap);
+	  	StaticText(knobView, Rect(x, y, knobSize, knobLabelHeight))
+	  		.string_(def[0])
+	  		.font_(padLabelFont)
+	  		.stringColor_(padLabelColor)
+	  		.align_(\center);
+	  	Knob(knobView, Rect(x, y + knobLabelHeight, knobSize, knobSize))
+	  		.value_(0)
+	  		.color_([padOffColor, padOnColor, padBlockBg, padLabelColor])
+	  		.action_({ |k| ctrlOSC.sendMsg("/ctrl", def[0], k.value); });
+	  });
+
+	  // MIDI CC -> knob: set the knob position (0-127 -> 0-1); valueAction
+	  // triggers the action above, which sends the /ctrl message
+	  knobCC = { |ccNum, ccVal|
+	  	var idx = knobDefs.detectIndex({ |def| def[1] == ccNum });
+	  	if (idx.notNil, {
+	  		{ knobs[idx].valueAction = ccVal / 127 }.defer;
+	  	});
+	  };
+
+
+//  ListView
+//  TextView
+
+//  window = Window("Piano GUI", Rect(100, 100, whiteKeyWidth * 7 * numOctaves, whiteKeyHeight)).front;
+
+	  window = Window("Piano GUI", Rect(100, 100, whiteKeyWidth * 7 * numOctaves, whiteKeyHeight + 22 + padViewHeight)).front;
+	  window.background_(padBlockBg); // same color as the pad/knob blocks
+
+	  window.layout_(VLayout(
+	  	// pads left, knobs next; nil = stretchy filler so the leftover width goes
+	  	// to the right edge, pushing the control and MIDI views against it
+	  	HLayout(padView, knobView, nil, controlView, midiView).spacing_(padGap),
+	  	HLayout(pianoView, nil)
+	  ).spacing_(padGap)
+	  );
+
+//   Key Strokes
+	  window.view.keyDownAction = { |view, char, modifiers, unicode, keycode|
+	  	var whiteIndex = keyToWhiteIndex[char];
+	  	var blackIndex = keyToBlackIndex[char];
+	  	var octaveOffset = keyStrokeOctave;
+	  	var keystrokeBaseNote = baseNote + (octaveOffset * 12);
+	    var padIndex = keyToPadIndex[char];
+
+	  	if (char == $l, {
+	  		recording = recording.not;
+	  		if (recording, {
+	  			ctrlOSC.sendMsg("/ctrl", "loopPt", looperPt);
+	  		}, {
+	  			ctrlOSC.sendMsg("/ctrl", "loopPt", "~");
+	  		});
+	  	});
+
+	    if (padIndex.notNil) {
+	    	if (downPads[char].isNil) {
+	    		downPads[char] = padIndex;
+	    		{ pads[padIndex].states = [["", Color.white, padOnColor]]; }.defer;
+	    		padOn.value(padDefs[padIndex][0]);
+	    	};
+	    } {
+	    if (whiteIndex.notNil) {
+	    	var i = whiteIndex;
+	    	var note = keystrokeBaseNote + whiteNoteOrder[i];
+	    	var guiIndex = (octaveOffset * 7) + i;
+	    	if (downKeys[char].isNil and: { guiIndex < whiteKeys.size }) {
+	    		whiteKeys[guiIndex].valueAction = 1;
+	    		dirtEvent.value(note, nil, true);
+
+	    		highlightKey.value(whiteKeys[guiIndex], true);
+	    		downKeys[char] = note;
+	    	};
+	    }
+      {
+	    	if (blackIndex.notNil) {
+	    		var i = blackIndex;
+	    		var note = keystrokeBaseNote + blackOffsets[i];
+	    		var guiIndex = (octaveOffset * 7) + i;
+	    		if (downKeys[char].isNil and: { guiIndex < blackKeys.size and: blackKeys[guiIndex].notNil }) {
+	    			blackKeys[guiIndex].valueAction = 1;
+	    			dirtEvent.value(note, nil, true);
+
+	    			highlightKey.value(blackKeys[guiIndex], false);
+	    			downKeys[char] = note;
+	    		};
+        };
+	    };
+	    }; // end pad/piano branch
+    };
+
+    // Key Strokes
+	  window.view.keyUpAction = { |view, char, modifiers, unicode, keycode|
+	  	var octaveOffset = keyStrokeOctave;
+	  	var note = downKeys[char];
+	  	var upPadIndex = downPads[char];
+
+	  	// pad release (q..i): momentary, same as mouse-up on the pad itself
+	  	if (upPadIndex.notNil) {
+	  		{ pads[upPadIndex].states = [["", Color.white, padOffColor]]; }.defer;
+	  		downPads.removeAt(char);
+	  	};
+
+	  	if (note.notNil) {
+	  		killHeldNote.value(note);
+	  		if (keyToWhiteIndex[char].notNil) {
+	  			var i = keyToWhiteIndex[char];
+	  			var guiIndex = (octaveOffset * 7) + i;
+	  			if (guiIndex < whiteKeys.size) {
+	  				whiteKeys[guiIndex].valueAction = 0;
+	  				resetKey.value(whiteKeys[guiIndex], true);
+	  			};
+	  		} {
+	  			if (keyToBlackIndex[char].notNil) {
+	  				var i = keyToBlackIndex[char];
+	  				var guiIndex = (octaveOffset * 7) + i;
+	  				if (guiIndex < blackKeys.size and: blackKeys[guiIndex].notNil) {
+	  					blackKeys[guiIndex].valueAction = 0;
+	  					resetKey.value(blackKeys[guiIndex], false);
+	  				};
+	  			};
+	  		};
+	  		downKeys.removeAt(char);
+	  	};
+	  };
+
+
+	  // Draw white keys
+	  whiteKeys = Array.fill(numOctaves * 7, { |i|
+	  	var note = baseNote + ((i div: 7) * 12 + whiteNoteOrder[i % 7]);
+	  	Button(pianoView, Rect(i * whiteKeyWidth, 0, whiteKeyWidth - 1, whiteKeyHeight))
+	  	.states_([["", Color.black, Color.white]])
+	  	.mouseDownAction_({
+	  		highlightKey.value(whiteKeys[i], true);  // highlight
+	  		dirtEvent.value(note, nil, true);
+	  	})
+	  	.mouseUpAction_({
+	  		resetKey.value(whiteKeys[i], true);  // reset
+	  		killHeldNote.value(note);
+	  	});
+	  });
+
+//   Draw black keys
+	  blackKeys = Array.fill(numOctaves * 7, { |i|
+	  	var offset = blackOffsets[i % 7];
+	  	if (offset.notNil) {
+	  		var note = baseNote + ((i div: 7) * 12 + offset);
+	  		var x = (i * whiteKeyWidth) + (whiteKeyWidth * 0.75) + 9;
+	  		Button(pianoView, Rect(x - (blackKeyWidth / 2), 0, blackKeyWidth, blackKeyHeight))
+	  		.states_([["", Color.white, Color.black]])
+	  		.mouseDownAction_({
+	  			highlightKey.value(blackKeys[i], false);  // highlight
+	  			dirtEvent.value(note, nil, true);
+	  		})
+	  		.mouseUpAction_({
+	  			resetKey.value(blackKeys[i], false);  // reset
+	  			killHeldNote.value(note);
+	  		})
+	  		.canFocus_(false) // don't steal focus from white keys
+	  	};
+	  });
+
+	  window.front;
 	}
 }
 
