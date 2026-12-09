@@ -102,6 +102,10 @@ code::
 
 Calling gui without arguments keeps the built-in pad definitions. The grid layout adapts to the number of pads (four columns, extra rows as needed). The keyboard strokes STRG::q:: .. STRG::i:: still trigger the pads in order; pads beyond the eighth are not reachable from the keyboard.
 
+STRONG::Sample panel:: The "Sample" panel shows the waveform of the active sample. Choose the sample bank (all buffer banks known to SuperDirt, including the looper bank) and the buffer position STRG::n::; the info line shows the file name (or "(buffer)" for freshly recorded loops) and the duration. The "Rescan" button reloads the bank list and the displayed waveform, e.g. after recording a new loop. The STRG::n:: box doubles as the piano's "Bank (n)" value. The playback controls (Sound, Mode, Orbit and the looper pattern) sit in their own tile directly right of the keyboard, below the MIDI section.
+
+STRONG::Quantize panel:: The "Quantize" panel fixes timing issues of a live recording directly in the selected buffer. The timing offset shifts the recording (positive milliseconds = later, e.g. to compensate input latency); the swing delays the audio of every odd grid cell by swing x cell length (overlap-add); the grid is a fraction of the buffer length (1/4 .. 1/32) and is drawn into the waveform preview as vertical lines. The edited audio is written back to the server buffer live (rapid changes are debounced), so a running playback of the loop immediately uses the corrected timing. The pristine recording is cached per buffer: switching the quantize toggle off (or zeroing swing and offset) restores it. The quantize settings are stored per sample: selecting a sample shows its stored settings, samples without stored settings show the defaults (off, 1/4, 0 %, 0 ms), and selecting a previously quantized sample re-applies its settings.
+
 METHOD:: channels
 
 Possible values are 1 (mono) and 2 (stereo).
