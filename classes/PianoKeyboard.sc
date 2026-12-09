@@ -86,7 +86,7 @@ PianoKeyboard {
 	  var blackOffsets = [1, 3, nil, 6, 8, 10, nil]; // nil = no black key after that white key
 
 	  var keyboardSound = "superpiano";
-	  var n = "0";
+	  var n = 0;
 	  var orbit = 0;
 	  var keyMode = "note";
 	  var looperPt = "rlooper";
@@ -143,9 +143,36 @@ PianoKeyboard {
 	  var downPads = IdentityDictionary.new;
 
 	  var pianoView = CompositeView(window, Rect(0, 0, 200, whiteKeyHeight)).fixedWidth_(whiteKeyWidth * 7 * numOctaves).background_(Color.grey.alpha_(0.3));
-	  var controlView = CompositeView(window, Rect(0, 0, 50, padViewHeight)).fixedWidth_(200).fixedHeight_(padViewHeight).background_(Color.grey.alpha_(0.8));
-	  var midiView = CompositeView(window, Rect(0, 0, 50, padViewHeight)).fixedWidth_(260).fixedHeight_(padViewHeight).background_(Color.grey.alpha_(0.8));
+	  var rightColWidth = 260; // MIDI and playback tile share this right column
+	  var midiView = CompositeView(window, Rect(0, 0, 50, padViewHeight)).fixedWidth_(rightColWidth).fixedHeight_(padViewHeight).background_(Color.grey.alpha_(0.8));
 	  var recording = false; // toggled with the "l" key (replaces the removed Record button)
+
+	  // ---- Sample / waveform panel (shows the audio of the active sample) ----
+	  // widths chosen so pads + knobs + sample + quantize + gaps end flush
+	  // with the piano keys (whiteKeyWidth * 7 * numOctaves)
+	  var sampleView, sampleViewWidth = 352;
+	  var sampleBankPop, sampleNumBox, sampleRescan, sampleInfo, waveView;
+	  var selectedBank, selectedBuffer, refreshBanks, updateSample;
+	  var soundField, keyModePop, orbitPop, looperField; // playback tile controls
+	  var waveData; // FloatArray of interleaved frames, shown in the preview
+	  var waveDataOrig, waveDataOrigBuf; // pristine data of the selection, quantize source
+	  var waveChannels = 1;
+	  var waveBg = Color.gray(0.09);
+	  var waveBlue = Color.new(0.35, 0.62, 0.95); // mock-style blue waveform
+	  var waveGridColor = Color.gray(0.4);
+
+	  // ---- Quantize panel (fixes timing issues of live recordings in the buffer) ----
+	  var soundView;
+	  var quantView, quantViewWidth = 220;
+	  var quantOnButton, quantGridPop, quantModePop, quantSwingSlider, quantSwingLabel, quantOffsetBox;
+	  var quantizeData, applyQuant, scheduleQuant, writeToServer, storeQuant, restoreQuant;
+	  var quantStore = IdentityDictionary.new;        // buffer -> stored quantize settings
+	  var quantGrids = [4, 8, 16, 32]; // popup item index -> grid denominator
+	  var quantModes = ["straight"];   // future quantize modes go here
+	  var quantPending = false;
+	  var writeToServerGen = 0;
+	  var waveDataOrigCache = IdentityDictionary.new; // buffer -> pristine data
+	  var quantEdited = IdentityDictionary.new;       // buffers currently written quantized
 
 	  // Held notes: dirt sounds get a unique sample id + per-note cut group so a
 	  // noteOff can release exactly that note's dirt_gate early (same mechanism as
@@ -443,24 +470,6 @@ PianoKeyboard {
 	  	)
 	  );
 
-	  controlView.layout_(
-	  	VLayout(
-	  		PopUpMenu.new.items_([ "Pitch (note)", "Sample bank (n)" ]).action_(
-	  			{
-	  				arg menu;
-	  				if (menu.value == 0, {keyMode = "note"});
-	  				if (menu.value == 1, {keyMode = "n"});
-	  		}),
-	  		HLayout(StaticText.new.string_("Sound").fixedWidth_(50), TextField.new.string_(keyboardSound).keyUpAction_({ arg val; keyboardSound = val.value;})),
-	  		HLayout(StaticText.new.string_("Bank (n)").fixedWidth_(50), TextField.new.string_(n).keyUpAction_({ arg val; n = val.value;})),
-	  		HLayout(StaticText.new.string_("Looper Pattern").fixedWidth_(50), TextField.new.string_(looperPt).keyUpAction_({ arg val; looperPt = val.value;})),
-	  		HLayout(StaticText.new.string_("Orbit").fixedWidth_(50), PopUpMenu.new.items_(Array.fill(dirt.orbits.size, { arg i; i });).action_({
-	  			arg menu;
-	  			orbit = menu.value;
-	  		}))
-	  	)
-	  );
-
 	  refreshMidiDevices.value;
 
 	  // Pad grid above the piano keys (MPK-mini style); pad names sit above the
@@ -546,21 +555,345 @@ PianoKeyboard {
 	  	});
 	  };
 
+	  // ---- Sample / waveform panel (shows the audio of the active sample) ----
+	  // Pick the sample bank (every buffer bank SuperDirt knows, including the
+	  // looper bank) and the buffer position n; the waveform is drawn from the
+	  // buffer data, the info line shows file name (or "(buffer)" for freshly
+	  // recorded loops) and duration.
+	  selectedBank = { sampleBankPop.items[sampleBankPop.value ? 0].asSymbol };
+	  selectedBuffer = {
+	  	(dirt.soundLibrary.buffers[selectedBank.value] ?? [])[sampleNumBox.value.asInteger]
+	  };
+
+	  // rebuild the bank list; the looper bank is always offered, even before
+	  // its first recording created a buffer for it. NOTE: any/index with ==
+	  // instead of includes/indexOf, whose primitives compare by identity and
+	  // fail for Strings.
+	  refreshBanks = { |selectBank|
+	  	var banks = dirt.soundLibrary.buffers.keys.asArray.sort.collect(_.asString);
+	  	if (banks.any { |b| b == looper.lname }.not, { banks = (banks ++ [looper.lname.asString]).sort });
+	  	sampleBankPop.items = banks;
+	  	selectBank !? {
+	  		var idx = banks.detectIndex { |b| b == selectBank.asString };
+	  		if (idx.notNil, { sampleBankPop.value = idx }); // detectIndex is 0-based, like the popup value
+	  	};
+	  };
+
+	  // (re)load the waveform for the current selection; missing/empty buffers
+	  // clear the view and the info line; the quantize settings of the selected
+	  // sample (or the defaults) are restored into the quantize panel
+	  updateSample = {
+	  	var buf = selectedBuffer.value;
+	  	restoreQuant.value(buf);
+	  	if (buf.isNil, {
+	  		sampleInfo.string = "no sample";
+	  		waveData = nil;
+	  		waveDataOrig = nil;
+	  		waveDataOrigBuf = nil;
+	  		waveView.refresh;
+	  	}, {
+	  		var sr = if (buf.sampleRate > 0, { buf.sampleRate }, { dirt.server.sampleRate });
+	  		var file = buf.path !? { PathName(buf.path).fileName } ?? { "(buffer)" };
+	  		sampleInfo.string = format("% (%)", file, sampleNumBox.value.asInteger) ++ " | " ++ (buf.numFrames / sr).round(0.1).asString ++ "s";
+	  		if (buf.numFrames == 0, {
+	  			waveData = nil;
+	  			waveDataOrig = nil;
+	  			waveDataOrigBuf = nil;
+	  			waveView.refresh;
+	  		}, {
+	  			waveChannels = (buf.numChannels ?? 1).max(1);
+	  			if (waveDataOrigCache[buf].notNil, {
+	  				// known buffer: never read edited server data back as pristine
+	  				waveDataOrigBuf = buf;
+	  				waveDataOrig = waveDataOrigCache[buf];
+	  				applyQuant.value;
+	  			}, {
+	  				buf.loadToFloatArray(0, -1, { |fa|
+	  					// ignore stale replies from a selection that already changed
+	  					defer({ if (buf === selectedBuffer.value, {
+	  						waveDataOrigCache[buf] = fa;
+	  						waveDataOrigBuf = buf;
+	  						waveDataOrig = fa;
+	  						waveData = fa;
+	  						waveView.refresh;
+	  						applyQuant.value;
+	  					}); });
+	  				});
+	  				waveView.refresh; // clear the stale drawing until data arrives
+	  			});
+	  		});
+	  	});
+	  };
+
+	  sampleBankPop = PopUpMenu.new.action_({ |pop|
+	  	// new bank: clamp n to the bank size and redraw
+	  	var size = (dirt.soundLibrary.buffers[selectedBank.value] ?? []).size;
+	  	if (sampleNumBox.value >= size, { sampleNumBox.value = (size - 1).max(0) });
+	  	n = sampleNumBox.value.asInteger.max(0);
+	  	updateSample.value;
+	  });
+	  sampleNumBox = NumberBox.new.value_(0).scroll_step_(1).align_(\center).fixedWidth_(36).action_({ |nb|
+	  	var nv = nb.value.asInteger.max(0);
+	  	if (nb.value != nv, { nb.value = nv });
+	  	n = nv; // doubles as the playback "Bank (n)" of the former sound section
+	  	updateSample.value;
+	  });
+	  sampleRescan = Button.new.states_([["Rescan"]]).fixedWidth_(56).action_({
+	  	var cur = selectedBank.value;
+	  	refreshBanks.value(cur);
+	  	updateSample.value;
+	  });
+	  sampleInfo = StaticText.new.font_(padLabelFont).stringColor_(padLabelColor);
+
+	  // waveform: min/max envelope per pixel column, one row per channel, with
+	  // the quantize grid drawn as vertical lines
+	  waveView = UserView.new.background_(waveBg).drawFunc_({
+	  	var w = waveView.bounds.width, h = waveView.bounds.height;
+	  	if (waveData.notNil and: { waveData.size > 0 }, {
+	  		var g = quantGrids[quantGridPop.value ? 0];
+	  		var frames = (waveData.size / waveChannels).asInteger;
+	  		var cols = w.asInteger.max(1);
+	  		var rowH = h / waveChannels;
+	  		Pen.fillColor = waveBlue;
+	  		cols.do { |x|
+	  			var f0 = (x / cols * frames).asInteger;
+	  			var f1 = ((x + 1) / cols * frames).asInteger.max(f0 + 1);
+	  			waveChannels.do { |ch|
+	  				var min = 1.0, max = -1.0;
+	  				(f0 .. (f1 - 1)).do { |f|
+	  					var v = waveData[f * waveChannels + ch];
+	  					if (v < min, { min = v });
+	  					if (v > max, { max = v });
+	  				};
+	  				Pen.fillRect(Rect(x, ch * rowH + (1 - max) / 2 * rowH, 1, ((max - min) / 2 * rowH).max(1)));
+	  			};
+	  		};
+	  		// grid boundaries of the buffer length (reference lines, shown always)
+	  		Pen.strokeColor = waveGridColor;
+	  		g.do { |k|
+	  			if (k > 0, {
+	  				var x = (k / g * w).round;
+	  				Pen.line(x @ 0, x @ h);
+	  			});
+	  		};
+	  		Pen.stroke;
+	  	});
+	  });
+
+	  sampleView = CompositeView(window, Rect(0, 0, sampleViewWidth, padViewHeight))
+	  	.fixedWidth_(sampleViewWidth)
+	  	.fixedHeight_(padViewHeight)
+	  	.background_(padBlockBg);
+	  sampleView.layout_(
+	  	VLayout(
+	  		HLayout(StaticText.new.string_("Sample").fixedWidth_(44), sampleBankPop, sampleNumBox, sampleRescan),
+	  		waveView,
+	  		sampleInfo
+	  	).spacing_(padGap)
+	  );
+
+	  // ---- Quantize panel: fixes timing issues of live recordings ----
+	  // The settings are applied directly to the selected buffer: the timing
+	  // offset shifts the recording (positive ms = later), the swing delays
+	  // the audio of every odd grid cell (overlap-add) and the grid is a
+	  // fraction of the buffer length. The pristine recording is cached per
+	  // buffer; switching the toggle off (or zeroing the settings) restores it.
+	  quantOnButton = Button.new.states_([["Off", Color.white, padOffColor], ["On", Color.black, Color.new(0.25, 0.5, 0.95)]]).action_({ storeQuant.value; applyQuant.value; });
+	  quantGridPop = PopUpMenu.new.items_(["1/4", "1/8", "1/16", "1/32"]).action_({ storeQuant.value; scheduleQuant.value; });
+	  quantModePop = PopUpMenu.new.items_(quantModes).action_({ scheduleQuant.value; }); // only "straight" so far
+	  quantSwingLabel = StaticText.new.string_("0%").fixedWidth_(32);
+	  quantSwingSlider = Slider.new.orientation_(\horizontal).action_({ |s|
+	  	quantSwingLabel.string = (s.value * 100).asInteger.asString ++ "%";
+	  	storeQuant.value;
+	  	scheduleQuant.value;
+	  });
+	  quantOffsetBox = NumberBox.new.value_(0).align_(\center).scroll_step_(1).action_({ |nb|
+	  	var v = nb.value.asInteger.clip(-1000, 1000);
+	  	if (nb.value != v, { nb.value = v });
+	  	storeQuant.value;
+	  	scheduleQuant.value;
+	  });
+
+	  // build the quantized variant of the pristine selection data:
+	  // 1. timing offset -> circular shift in whole frames (channels stay aligned)
+	  // 2. swing -> the audio of every odd grid cell is delayed by
+	  //    swing * cellLength, overlap-added into the following region
+	  quantizeData = {
+	  	var buf = selectedBuffer.value;
+	  	var orig = waveDataOrig;
+	  	var ch = waveChannels.max(1);
+	  	var frames = (orig.size / ch).asInteger;
+	  	var sr = if (buf.sampleRate > 0, { buf.sampleRate }, { dirt.server.sampleRate });
+	  	var off = ((quantOffsetBox.value ? 0) / 1000 * sr).round.asInteger * ch;
+	  	var g = quantGrids[quantGridPop.value ? 0];
+	  	var swing = quantSwingSlider.value ? 0;
+	  	var base, data;
+
+	  	if (off == 0, {
+	  		base = orig;
+	  	}, {
+	  		var mag = off.abs % orig.size;
+	  		if (off < 0, { mag = orig.size - mag });
+	  		if (mag == orig.size, { mag = 0 });
+	  		base = FloatArray.newClear(orig.size);
+	  		orig.size.do { |i| base[i] = orig[(i - mag + orig.size) % orig.size] };
+	  	});
+
+	  	data = base.copy;
+	  	if (swing > 0, {
+	  		var cell = (frames / g).asInteger;
+	  		var d = (swing * cell).round.asInteger;
+	  		if (cell > 0 and: { d > 0 }, {
+	  			g.do { |i|
+	  				if (i.odd, {
+	  					var start = i * cell;
+	  					var len = ((i + 1) * cell).min(frames) - start;
+	  					(0 .. len - 1).do { |f|
+	  						ch.do { |c| data[(start + f) * ch + c] = 0 };
+	  					};
+	  					(0 .. len - 1).do { |j|
+	  						var dst = ((start + j + d) % frames) * ch;
+	  						ch.do { |c| data[dst + c] = data[dst + c] + base[(start + j) * ch + c] };
+	  					};
+	  				});
+	  			};
+	  		});
+	  	});
+	  	data
+	  };
+
+	  // stream the edited data back into the server buffer (/b_setn chunks;
+	  // 1626 values max per packet under UDP, each acknowledged before the
+	  // next). listSendMsg is used because sendMsg drops the sample values of
+	  // a spread FloatArray. A generation counter stops superseded writes.
+	  writeToServer = { |buf, fa|
+	  	writeToServerGen = writeToServerGen + 1;
+	  	Routine {
+	  		var gen = writeToServerGen;
+	  		var i = 0;
+	  		while ({ i < fa.size and: { gen == writeToServerGen } }, {
+	  			var len = (fa.size - i).min(1626);
+	  			buf.server.listSendMsg(["/b_setn", buf.bufnum, i, len] ++ fa.copyRange(i, i + len - 1));
+	  			i = i + len;
+	  			buf.server.sync;
+	  		});
+	  	}.play(AppClock);
+	  };
+
+	  // apply the quantize settings to the selected buffer: the edited data is
+	  // written back to the server buffer and shown in the preview; the
+	  // pristine data is restored when the toggle is off or settings are zeroed
+	  applyQuant = {
+	  	var buf = selectedBuffer.value;
+	  	var swing = quantSwingSlider.value ? 0;
+	  	var off = quantOffsetBox.value ? 0;
+	  	if (buf.notNil and: { buf === waveDataOrigBuf and: { waveDataOrig.notNil } }, {
+	  		if (quantOnButton.value == 1 and: { swing > 0 or: { off != 0 } }, {
+	  			waveData = quantizeData.value;
+	  			quantEdited[buf] = true;
+	  			writeToServer.value(buf, waveData);
+	  		}, {
+	  			if (quantEdited[buf] ?? false, {
+	  				quantEdited.removeAt(buf);
+	  				writeToServer.value(buf, waveDataOrig);
+	  			});
+	  			waveData = waveDataOrig;
+	  		});
+	  		waveView.refresh;
+	  	});
+	  };
+
+	  // coalesce rapid changes (slider drags, number box scroll) into one apply
+	  scheduleQuant = {
+	  	if (quantPending.not, {
+	  		quantPending = true;
+	  		AppClock.sched(0.15, { quantPending = false; applyQuant.value; });
+	  	});
+	  };
+
+	  // remember the widget state as the quantize settings of the current sample
+	  storeQuant = {
+	  	selectedBuffer.value !? { |buf|
+	  		quantStore[buf] = (
+	  			on: quantOnButton.value == 1,
+	  			grid: quantGridPop.value ? 0,
+	  			swing: quantSwingSlider.value ? 0,
+	  			offset: quantOffsetBox.value ? 0
+	  		);
+	  	};
+	  };
+
+	  // load the stored quantize settings of a sample into the widgets; samples
+	  // without stored settings get the defaults (off, 1/4, 0 %, 0 ms)
+	  restoreQuant = { |buf|
+	  	var s = buf !? { quantStore[buf] };
+	  	if (s.notNil, {
+	  		quantOnButton.value = if (s.on, { 1 }, { 0 });
+	  		quantGridPop.value = s.grid;
+	  		quantSwingSlider.value = s.swing;
+	  		quantSwingLabel.string = (s.swing * 100).asInteger.asString ++ "%";
+	  		quantOffsetBox.value = s.offset;
+	  	}, {
+	  		quantOnButton.value = 0;
+	  		quantGridPop.value = 0;
+	  		quantSwingSlider.value = 0;
+	  		quantSwingLabel.string = "0%";
+	  		quantOffsetBox.value = 0;
+	  	});
+	  };
+
+	  quantView = CompositeView(window, Rect(0, 0, quantViewWidth, padViewHeight))
+	  	.fixedWidth_(quantViewWidth)
+	  	.fixedHeight_(padViewHeight)
+	  	.background_(padBlockBg);
+	  quantView.layout_(
+	  	VLayout(
+	  		HLayout(StaticText.new.string_("Quantize").fixedWidth_(52), quantOnButton),
+	  		HLayout(StaticText.new.string_("Grid").fixedWidth_(36), quantGridPop),
+	  		HLayout(StaticText.new.string_("Mode").fixedWidth_(36), quantModePop),
+	  		HLayout(StaticText.new.string_("Swing").fixedWidth_(36), quantSwingSlider, quantSwingLabel),
+	  		HLayout(StaticText.new.string_("Offset").fixedWidth_(36), quantOffsetBox, StaticText.new.string_("ms").fixedWidth_(16))
+	  	).spacing_(padGap)
+	  );
+
+	  // ---- Playback tile (right of the keys, below the MIDI section) ----
+	  soundField = TextField.new.string_(keyboardSound.asString).keyUpAction_({ |f| keyboardSound = f.value; });
+	  keyModePop = PopUpMenu.new.items_([ "Pitch (note)", "Sample bank (n)" ]).action_({ |m| keyMode = if (m.value == 0, { "note" }, { "n" }); });
+	  orbitPop = PopUpMenu.new.items_(Array.fill(dirt.orbits.size, { |i| i })).action_({ |m| orbit = m.value; });
+	  looperField = TextField.new.string_(looperPt.asString).keyUpAction_({ |f| looperPt = f.value; });
+
+	  soundView = CompositeView(window, Rect(0, 0, rightColWidth, padViewHeight))
+	  	.fixedWidth_(rightColWidth)
+	  	.fixedHeight_(padViewHeight)
+	  	.background_(padBlockBg);
+	  soundView.layout_(
+	  	VLayout(
+	  		HLayout(StaticText.new.string_("Sound").fixedWidth_(36), soundField),
+	  		HLayout(StaticText.new.string_("Mode").fixedWidth_(36), keyModePop),
+	  		HLayout(StaticText.new.string_("Orbit").fixedWidth_(36), orbitPop),
+	  		HLayout(StaticText.new.string_("Looper Pattern").fixedWidth_(80), looperField)
+	  	).spacing_(padGap)
+	  );
+
+	  refreshBanks.value(looper.lname);
+	  updateSample.value;
+
 
 //  ListView
 //  TextView
 
 //  window = Window("Piano GUI", Rect(100, 100, whiteKeyWidth * 7 * numOctaves, whiteKeyHeight)).front;
 
-	  window = Window("Piano GUI", Rect(100, 100, whiteKeyWidth * 7 * numOctaves, whiteKeyHeight + 22 + padViewHeight)).front;
+	  // the left top-row group (pads + knobs + sample + quantize + gaps) ends
+	  // flush with the piano keys; MIDI and the playback tile form the right
+	  // column (MIDI on top, playback below)
+	  window = Window("Piano GUI", Rect(100, 100, (whiteKeyWidth * 7 * numOctaves) + padGap + rightColWidth, whiteKeyHeight + 22 + padViewHeight)).front;
 	  window.background_(padBlockBg); // same color as the pad/knob blocks
 
 	  window.layout_(VLayout(
-	  	// pads left, knobs next; nil = stretchy filler so the leftover width goes
-	  	// to the right edge, pushing the control and MIDI views against it
-	  	HLayout(padView, knobView, nil, controlView, midiView).spacing_(padGap),
-	  	HLayout(pianoView, nil)
-	  ).spacing_(padGap)
+	  	HLayout(padView, knobView, sampleView, quantView, midiView).spacing_(padGap).margins_(0),
+	  	HLayout(pianoView, soundView).spacing_(padGap).margins_(0)
+	  ).spacing_(padGap).margins_(0)
 	  );
 
 //   Key Strokes
