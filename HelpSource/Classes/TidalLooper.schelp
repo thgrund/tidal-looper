@@ -85,7 +85,7 @@ METHOD:: gui
 
 Simple user interface for simulating an external instrument. With this it is possible to trigger SuperDirt events with the keyboard or a mouse. When the window is in focus, it is possible to trigger the piano keys with keyboard strokes. The mapping of the keys can be seen here:
 
-IMAGE::LooperGUI.png::
+IMAGE::LooperGUIv2.png::
 
 When the big button on the right with the text "Record" is active, then the pattern under "Looper Pattern" will be send as a control pattern with the name "loopPt". This can be then used in TidalCycles with i.e. 's (cP "loopPt")'. Is the button inactive, then the ui will always send a rest '~'.
 
