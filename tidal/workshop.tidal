@@ -40,7 +40,6 @@ d1 $ qt $ seqP [
    , (4,6, note "[g a g f e@2 c@2]")
    , (6,8, note "[c g4 c@2]")
    ] # s "superpiano" # legato 1 # speed 0.5
-
 d2 $ qt $ s "rlooper/8" # linput 0
 d3 $ qt $ s "loop/2" # pan rand
 once $ s "freeLoops" # lname "loop" # orbit 0
