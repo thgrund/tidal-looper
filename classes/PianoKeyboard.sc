@@ -89,7 +89,6 @@ PianoKeyboard {
 	  var n = 0;
 	  var orbit = 0;
 	  var keyMode = "note";
-	  var looperPt = "rlooper";
 
 	  // MIDI In
 	  var midiDevices = Array.new;
@@ -153,7 +152,7 @@ PianoKeyboard {
 	  var sampleView, sampleViewWidth = 352;
 	  var sampleBankPop, sampleNumBox, sampleRescan, sampleInfo, waveView;
 	  var selectedBank, selectedBuffer, refreshBanks, updateSample;
-	  var soundField, keyModePop, orbitPop, looperField; // playback tile controls
+	  var soundField, keyModePop, orbitPop; // playback tile controls
 	  var waveData; // FloatArray of interleaved frames, shown in the preview
 	  var waveDataOrig, waveDataOrigBuf; // pristine data of the selection, quantize source
 	  var waveChannels = 1;
@@ -860,7 +859,6 @@ PianoKeyboard {
 	  soundField = TextField.new.string_(keyboardSound.asString).keyUpAction_({ |f| keyboardSound = f.value; });
 	  keyModePop = PopUpMenu.new.items_([ "Pitch (note)", "Sample bank (n)" ]).action_({ |m| keyMode = if (m.value == 0, { "note" }, { "n" }); });
 	  orbitPop = PopUpMenu.new.items_(Array.fill(dirt.orbits.size, { |i| i })).action_({ |m| orbit = m.value; });
-	  looperField = TextField.new.string_(looperPt.asString).keyUpAction_({ |f| looperPt = f.value; });
 
 	  soundView = CompositeView(window, Rect(0, 0, rightColWidth, padViewHeight))
 	  	.fixedWidth_(rightColWidth)
@@ -871,7 +869,6 @@ PianoKeyboard {
 	  		HLayout(StaticText.new.string_("Sound").fixedWidth_(36), soundField),
 	  		HLayout(StaticText.new.string_("Mode").fixedWidth_(36), keyModePop),
 	  		HLayout(StaticText.new.string_("Orbit").fixedWidth_(36), orbitPop),
-	  		HLayout(StaticText.new.string_("Looper Pattern").fixedWidth_(80), looperField)
 	  	).spacing_(padGap)
 	  );
 
@@ -903,15 +900,6 @@ PianoKeyboard {
 	  	var octaveOffset = keyStrokeOctave;
 	  	var keystrokeBaseNote = baseNote + (octaveOffset * 12);
 	    var padIndex = keyToPadIndex[char];
-
-	  	if (char == $l, {
-	  		recording = recording.not;
-	  		if (recording, {
-	  			ctrlOSC.sendMsg("/ctrl", "loopPt", looperPt);
-	  		}, {
-	  			ctrlOSC.sendMsg("/ctrl", "loopPt", "~");
-	  		});
-	  	});
 
 	    if (padIndex.notNil and: { padIndex < padDefs.size }) {
 	    	if (downPads[char].isNil) {

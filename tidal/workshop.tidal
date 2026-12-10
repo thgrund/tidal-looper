@@ -1,4 +1,3 @@
-
 -- Record and replace output
 do
 d1 $ sound "<[bd*2, hh*4, cr, ~ sn] ~>"
@@ -14,12 +13,23 @@ once $ s "freeLoops" # lname "oloop" # orbit 0
 
 -- External looper control
 do
-d1 $ qt $ sound "superpiano" <| note "< [c'maj7'4 g4'maj'4] ~ >"
--- s "< rlooper ~ >"
-d2 $ qt $ s (cP "loopPt")
-d3 $ qt $ s "< ~ loop >" # lpf 1400
-d4 $ s "cr hh!3"
-once $ s "freeLoops" # lname "loop" # orbit 0
+let pats =
+      [
+        ("5", s "freeLoops" # n "0" )
+        , ("1", s "slooper" # recordSource "out" # n "0" # orbit 0)
+        , ("6", s "freeLoops" # n "1" )
+        , ("2", s "slooper" # recordSource "out" # n "1" # orbit 0)
+        , ("7", s "freeLoops" # n "2" )
+        , ("3", s "slooper" # recordSource "out" # n "2" # orbit 0)
+        , ("8", s "freeLoops" # n "3" )
+        , ("4", s "slooper" # recordSource "out" # n "2" # orbit 0)
+      ]
+d1 $ ur 1 (cS "1" "Pad") pats []
+d2 $ s "[hh:0*8, [bd bd*2], ~ sn]" 
+d3 $ s "loop:0" 
+d4 $ s "loop:1" 
+d5 $ s "loop:2"
+d6 $ s "loop:3"
 
 -- Replace canon
 
