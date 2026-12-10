@@ -25,7 +25,7 @@ let pats =
         , ("4", s "slooper" # recordSource "out" # n "2" # orbit 0)
       ]
 d1 $ ur 1 (cS "1" "Pad") pats []
-d2 $ s "[hh:0*8, [bd bd*2], ~ sn]" 
+d2 $ s "[hh:0*4, [bd bd*2], ~ sn]" 
 d3 $ s "loop:0" 
 d4 $ s "loop:1" 
 d5 $ s "loop:2"
